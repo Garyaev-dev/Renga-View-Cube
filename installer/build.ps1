@@ -7,6 +7,16 @@ $inputFiles += Join-Path $repoRoot 'LICENSE.md'
 [xml]$descriptor = Get-Content -LiteralPath (Join-Path $pluginDir 'ViewCubeOverlay.rndesc') -Raw -Encoding UTF8
 $version = $descriptor.RengaPlugin.Version
 if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'Invalid plugin version.' }
+if ([Reflection.AssemblyName]::GetAssemblyName((Join-Path $pluginDir 'ViewCubeOverlay.dll')).Version.ToString() -ne $version) {
+  throw 'Plugin DLL and descriptor versions differ.'
+}
+$versionSource = Join-Path $repoRoot 'bin\ViewCubeInstaller.version.cs'
+@"
+[assembly: System.Reflection.AssemblyTitle("ViewCube Installer for Renga")]
+[assembly: System.Reflection.AssemblyVersion("$version")]
+[assembly: System.Reflection.AssemblyFileVersion("$version")]
+[assembly: System.Reflection.AssemblyInformationalVersion("$version")]
+"@ | Set-Content -LiteralPath $versionSource -Encoding UTF8
 $payload = Join-Path $repoRoot 'bin\ViewCubeInstaller-payload.zip'
 $output = Join-Path $repoRoot "bin\ViewCubeInstaller-v$version.exe"
 Compress-Archive -LiteralPath $inputFiles -DestinationPath $payload -Force
@@ -49,8 +59,9 @@ try {
 
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) { throw 'C# compiler for .NET Framework 4 was not found.' }
-& $compiler /nologo /target:winexe /platform:x64 /codepage:65001 "/win32icon:$iconPath" "/out:$output" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/resource:$payload,ViewCubeInstaller.payload.zip" (Join-Path $PSScriptRoot 'Program.cs') (Join-Path $PSScriptRoot 'RengaDiscovery.cs') (Join-Path $PSScriptRoot 'InstallerForm.cs')
+& $compiler /nologo /target:winexe /platform:x64 /codepage:65001 "/win32icon:$iconPath" "/out:$output" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/resource:$payload,ViewCubeInstaller.payload.zip" $versionSource (Join-Path $PSScriptRoot 'Program.cs') (Join-Path $PSScriptRoot 'RengaDiscovery.cs') (Join-Path $PSScriptRoot 'InstallerForm.cs')
 if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed ($LASTEXITCODE)." }
+if ((Get-Item -LiteralPath $output).VersionInfo.FileVersion -ne $version) { throw 'Incorrect installer version.' }
 $test = Start-Process -FilePath $output -ArgumentList "--self-test" -WindowStyle Hidden -PassThru -Wait
 if ($test.ExitCode -ne 0) { throw "Installer self-test failed ($($test.ExitCode))." }
 Write-Host "Installer built and self-tested: $output"

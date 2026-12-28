@@ -82,7 +82,7 @@ namespace ViewCubeOverlay
         SetColor(_color, raise: false);
     }
 
-    private void Swatch_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    private void Swatch_Click(object sender, RoutedEventArgs e)
     {
       Picker.IsOpen = !Picker.IsOpen;
       e.Handled = true;
@@ -91,6 +91,7 @@ namespace ViewCubeOverlay
     private void PickerOk_Click(object sender, RoutedEventArgs e)
     {
       Picker.IsOpen = false;
+      Swatch.Focus();
     }
 
     private void Slider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -120,7 +121,8 @@ namespace ViewCubeOverlay
       Dispatcher.BeginInvoke(new Action(() =>
       {
         _ignoreDeactivate = false;
-        PickerPanel.Focus();
+        if (Picker.IsOpen)
+          SliderR.Focus();
       }), System.Windows.Threading.DispatcherPriority.Input);
     }
 

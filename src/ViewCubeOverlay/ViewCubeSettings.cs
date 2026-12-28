@@ -94,16 +94,19 @@ namespace ViewCubeOverlay
       return true;
     }
 
-    public static ViewCubeSettings Load()
+    public static ViewCubeSettings Load() => LoadFrom(SettingsDirectory);
+
+    internal static ViewCubeSettings LoadFrom(string directory)
     {
       var result = new ViewCubeSettings();
       try
       {
-        var legacyJson = Path.Combine(SettingsDirectory, "settings.json");
-        if (File.Exists(SettingsPath))
+        var path = Path.Combine(directory, "settings.txt");
+        var legacyJson = Path.Combine(directory, "settings.json");
+        if (File.Exists(path))
         {
           bool sawCubeShape = false;
-          foreach (var line in File.ReadAllLines(SettingsPath, Encoding.UTF8))
+          foreach (var line in File.ReadAllLines(path, Encoding.UTF8))
           {
             var parts = line.Split(new[] { '=' }, 2);
             if (parts.Length != 2)
@@ -128,7 +131,7 @@ namespace ViewCubeOverlay
                                    || json.IndexOf("\"userMovedWindow\":true", StringComparison.OrdinalIgnoreCase) >= 0;
           result.DockOffsetX = ExtractJsonNumber(json, "dockOffsetX");
           result.DockOffsetY = ExtractJsonNumber(json, "dockOffsetY");
-          result.Save();
+          result.SaveTo(directory);
         }
       }
       catch
@@ -139,11 +142,14 @@ namespace ViewCubeOverlay
       return result;
     }
 
-    public void Save()
+    public void Save() => SaveTo(SettingsDirectory);
+
+    internal bool SaveTo(string directory)
     {
+      string temp = null;
       try
       {
-        Directory.CreateDirectory(SettingsDirectory);
+        Directory.CreateDirectory(directory);
         var sb = new StringBuilder();
         sb.AppendLine("UserWantsWindow=" + (UserWantsWindow ? "true" : "false"));
         sb.AppendLine("UserMovedWindow=" + (UserMovedWindow ? "true" : "false"));
@@ -165,11 +171,21 @@ namespace ViewCubeOverlay
         sb.AppendLine("HoverColor=" + ColorToHex(HoverColor));
         sb.AppendLine("ActiveFaceColor=" + ColorToHex(ActiveFaceColor));
         sb.AppendLine("CompactChrome=" + (CompactChrome ? "true" : "false"));
-        File.WriteAllText(SettingsPath, sb.ToString(), Encoding.UTF8);
+        temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+        File.WriteAllText(temp, sb.ToString(), Encoding.UTF8);
+        File.Move(temp, Path.Combine(directory, "settings.txt"), overwrite: true);
+        temp = null;
+        return true;
       }
-      catch
+      catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
       {
-        // Настройки необязательны.
+        System.Diagnostics.Trace.WriteLine(ex.Message);
+        return false;
+      }
+      finally
+      {
+        if (temp != null)
+          try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
       }
     }
 
@@ -267,7 +283,7 @@ namespace ViewCubeOverlay
         LabelText = Colors.White;
         LabelPill = Color.FromArgb(224, 0, 0, 0);
         HotspotColor = Color.FromArgb(255, 255, 210, 74);
-        HoverColor = Color.FromRgb(255, 225, 74);
+        HoverColor = Color.FromRgb(255, 116, 32);
         ActiveFaceColor = Color.FromRgb(0, 212, 255);
       }
       else if (name == PresetRenga)
@@ -284,7 +300,7 @@ namespace ViewCubeOverlay
         LabelPill = Color.FromArgb(0, 0, 0, 0);
         HotspotColor = Color.FromRgb(222, 224, 228);
         HoverColor = Color.FromRgb(255, 232, 186);
-        ActiveFaceColor = Color.FromRgb(214, 220, 228);
+        ActiveFaceColor = Color.FromRgb(136, 191, 230);
       }
       else
       {
@@ -429,7 +445,8 @@ namespace ViewCubeOverlay
 
     private static double ParseDouble(string value, double fallback)
     {
-      return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : fallback;
+      return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) &&
+             double.IsFinite(d) ? d : fallback;
     }
 
     private static double ExtractJsonNumber(string json, string name)

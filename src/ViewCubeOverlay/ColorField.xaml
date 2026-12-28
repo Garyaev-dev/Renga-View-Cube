@@ -15,7 +15,7 @@
              VerticalContentAlignment="Center"
              LostFocus="HexBox_LostFocus"
              KeyDown="HexBox_KeyDown"/>
-    <Border x:Name="Swatch"
+    <Button x:Name="Swatch"
             Grid.Column="1"
             Width="26"
             Height="22"
@@ -23,7 +23,8 @@
             BorderBrush="#88000000"
             BorderThickness="1"
             Cursor="Hand"
-            MouseLeftButtonDown="Swatch_MouseLeftButtonDown"
+            AutomationProperties.Name="Выбрать цвет"
+            Click="Swatch_Click"
             ToolTip="Выбрать цвет"/>
     <!-- StaysOpen=True: не закрывать по MouseLeave / потере capture при перетаскивании слайдеров. -->
     <Popup x:Name="Picker"
@@ -44,15 +45,15 @@
               FocusVisualStyle="{x:Null}">
         <StackPanel>
           <TextBlock x:Name="RgbLabel" FontSize="11" Margin="0,0,0,4"/>
-          <Slider x:Name="SliderR" Minimum="0" Maximum="255" TickFrequency="1" IsSnapToTickEnabled="True"
+          <Slider x:Name="SliderR" AutomationProperties.Name="Красный" Minimum="0" Maximum="255" TickFrequency="1" IsSnapToTickEnabled="True"
                   ValueChanged="Slider_ValueChanged"/>
-          <Slider x:Name="SliderG" Minimum="0" Maximum="255" TickFrequency="1" IsSnapToTickEnabled="True"
+          <Slider x:Name="SliderG" AutomationProperties.Name="Зелёный" Minimum="0" Maximum="255" TickFrequency="1" IsSnapToTickEnabled="True"
                   ValueChanged="Slider_ValueChanged"/>
-          <Slider x:Name="SliderB" Minimum="0" Maximum="255" TickFrequency="1" IsSnapToTickEnabled="True"
+          <Slider x:Name="SliderB" AutomationProperties.Name="Синий" Minimum="0" Maximum="255" TickFrequency="1" IsSnapToTickEnabled="True"
                   ValueChanged="Slider_ValueChanged"/>
           <DockPanel Margin="0,4,0,0">
             <TextBlock Text="A" VerticalAlignment="Center" Width="14"/>
-            <Slider x:Name="SliderA" Minimum="0" Maximum="255" TickFrequency="1" IsSnapToTickEnabled="True"
+            <Slider x:Name="SliderA" AutomationProperties.Name="Непрозрачность" Minimum="0" Maximum="255" TickFrequency="1" IsSnapToTickEnabled="True"
                     ValueChanged="Slider_ValueChanged"/>
           </DockPanel>
           <Button Content="OK" HorizontalAlignment="Right" Width="64" Height="24" Margin="0,8,0,0"

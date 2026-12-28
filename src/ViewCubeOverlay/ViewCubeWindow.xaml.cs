@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
+using static ViewCubeOverlay.OverlayPlacement;
 
 namespace ViewCubeOverlay
 {
@@ -20,7 +21,12 @@ namespace ViewCubeOverlay
     private Renga.FloatPoint3D? _lastCamFocus;
     private Renga.FloatVector3D? _lastCamUp;
 
-    private bool _isAnimating;
+    // Renga can dispatch a view change inside a COM property getter. A view
+    // number alone is not unique across projects, or even across reopenings.
+    private sealed record CameraCommand(long Generation, string ProjectId,
+      int ViewId, Renga.ICamera3D Camera);
+    private long _generation;
+    private CameraCommand _animation;
     private DateTime _animStart;
     private readonly TimeSpan _animDuration = TimeSpan.FromMilliseconds(280);
     private Renga.FloatPoint3D _animStartPos;
@@ -87,6 +93,8 @@ namespace ViewCubeOverlay
       AttachOwner();
     }
 
+    internal void FocusCube() => CubeControl.Focus();
+
     public void StartSync()
     {
       if (_timer != null && !_timer.IsEnabled)
@@ -95,7 +103,8 @@ namespace ViewCubeOverlay
 
     public void StopSync()
     {
-      _isAnimating = false;
+      CancelCommand();
+      _lastCamPosition = null;
       _timer?.Stop();
     }
 
@@ -106,21 +115,32 @@ namespace ViewCubeOverlay
       // Renga заставляет DWM композитить кадр на CPU и убивает FPS.
       // Белый квад Viewport3D в AllowsTransparency прячется только на время DragMove.
       AttachOwner();
+      PositionOverRenga();
     }
 
     protected override void OnContentRendered(EventArgs e)
     {
       base.OnContentRendered(e);
-      if (m_rengaMainHwnd != IntPtr.Zero)
-        PositionOverRenga(force: true);
-      StartSync();
+      if (IsVisible && m_rengaMainHwnd != IntPtr.Zero)
+        PositionOverRenga();
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+      base.OnDpiChanged(oldDpi, newDpi);
+      // Refit after WPF has applied the new DPI, without waiting for a timer
+      // tick or persisting any of the intermediate window coordinates.
+      Dispatcher.BeginInvoke(new Action(() =>
+      {
+        if (IsVisible && !_isDragging)
+          PositionOverRenga();
+      }));
     }
 
     protected override void OnClosed(EventArgs e)
     {
       CloseSettingsUi();
       WriteDockTo(m_settings);
-      m_settings?.Save();
       StopSync();
       _timer = null;
       base.OnClosed(e);
@@ -146,29 +166,42 @@ namespace ViewCubeOverlay
 
     private void Timer_Tick(object sender, EventArgs e)
     {
-      SyncFromRengaCamera();
+      if (!IsVisible)
+        return;
+      try
+      {
+        SyncFromRengaCamera();
+      }
+      catch (COMException)
+      {
+        // A view may disappear between reading its camera and applying a frame.
+        CancelCommand();
+        _lastCamPosition = null;
+      }
 
       if (_isDragging)
         return;
 
       _tickCounter++;
-      if (_tickCounter % 3 == 0 && IsVisible)
-        PositionOverRenga(force: false);
+      if (_tickCounter % 3 == 0)
+        PositionOverRenga();
     }
 
     private void TitleBar_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
       if (e.LeftButton == System.Windows.Input.MouseButtonState.Pressed)
       {
+        e.Handled = true;
         _isDragging = true;
         CubeControl.SetViewportHidden(true);
         try
         {
+          bool canCapture = TryGetDockRects(out _, out var before);
           DragMove();
-          RememberDockOffset();
+          if (!canCapture || !RememberDockOffset(before))
+            return;
           _userMovedWindow = true;
           WriteDockTo(m_settings);
-          m_settings.Save();
           DockChanged?.Invoke(this, EventArgs.Empty);
         }
         catch
@@ -180,8 +213,6 @@ namespace ViewCubeOverlay
           _isDragging = false;
           CubeControl.SetViewportHidden(false);
         }
-
-        e.Handled = true;
       }
     }
 
@@ -195,8 +226,8 @@ namespace ViewCubeOverlay
       _userMovedWindow = false;
       _dockOffsetX = 0;
       _dockOffsetY = 0;
-      m_settings?.ResetDock();
-      PositionOverRenga(force: true);
+      WriteDockTo(m_settings);
+      PositionOverRenga();
       DockChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -293,12 +324,11 @@ namespace ViewCubeOverlay
         _settingsUi.LoadFromSettings();
 
       if (reposition && IsVisible)
-        PositionOverRenga(force: true);
+        PositionOverRenga();
 
       if (persist)
       {
         WriteDockTo(m_settings);
-        m_settings.Save();
         AppearanceChanged?.Invoke(this, EventArgs.Empty);
       }
     }
@@ -307,7 +337,7 @@ namespace ViewCubeOverlay
     {
       bool compact = m_settings != null && m_settings.CompactChrome;
       double scale = m_settings != null ? m_settings.CubeScale : 1.0;
-      double titleH = compact ? Math.Max(16, 18 * scale) : Math.Max(18, 24 * Math.Min(1.0, scale));
+      double titleH = compact ? 20 : Math.Max(20, 24 * Math.Min(1.0, scale));
       TitleBar.Height = titleH;
       TitleBar.Background = compact
         ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x70, 0, 0, 0))
@@ -325,6 +355,7 @@ namespace ViewCubeOverlay
       if (_settingsUi != null && _settingsUi.IsLoaded)
       {
         _settingsUi.LoadFromSettings();
+        FitSettingsWindow(_settingsUi);
         _settingsUi.Activate();
         return;
       }
@@ -336,7 +367,53 @@ namespace ViewCubeOverlay
       _settingsUi.SettingsChanged += SettingsUi_SettingsChanged;
       _settingsUi.ScaleChanged += SettingsUi_ScaleChanged;
       _settingsUi.Closed += SettingsUi_Closed;
+      _settingsUi.Loaded += (sender, _) => FitSettingsWindow((Window)sender);
+      _settingsUi.SourceInitialized += (sender, _) =>
+      {
+        var dialog = (Window)sender;
+        var source = HwndSource.FromHwnd(new WindowInteropHelper(dialog).Handle);
+        if (source == null) return;
+        IntPtr DisplayChange(IntPtr hwnd, int message, IntPtr w, IntPtr l, ref bool handled)
+        {
+          // WM_DISPLAYCHANGE and WM_SETTINGCHANGE also cover same-DPI
+          // disconnections and changes to the taskbar work area.
+          if (message is 0x007E or 0x001A)
+            dialog.Dispatcher.BeginInvoke(new Action(() => FitSettingsWindow(dialog)));
+          return IntPtr.Zero;
+        }
+        source.AddHook(DisplayChange);
+        dialog.Closed += (_, _) =>
+        {
+          if (!source.IsDisposed) source.RemoveHook(DisplayChange);
+        };
+      };
+      _settingsUi.DpiChanged += (sender, _) =>
+      {
+        var dialog = (Window)sender;
+        dialog.Dispatcher.BeginInvoke(new Action(() => FitSettingsWindow(dialog)));
+      };
       _settingsUi.Show();
+    }
+
+    private static void FitSettingsWindow(Window dialog)
+    {
+      if (!dialog.IsVisible || dialog.WindowState != WindowState.Normal)
+        return;
+      var hwnd = new WindowInteropHelper(dialog).Handle;
+      if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var rect))
+        return;
+      if (!TryWorkArea(MonitorFromRect(ref rect, 2), out var work))
+        return;
+      var dpi = VisualTreeHelper.GetDpi(dialog);
+      dialog.MaxWidth = Math.Max(dialog.MinWidth, Math.Floor((work.Right - work.Left) / dpi.DpiScaleX));
+      dialog.MaxHeight = Math.Max(dialog.MinHeight, Math.Floor((work.Bottom - work.Top) / dpi.DpiScaleY));
+      dialog.UpdateLayout();
+      if (!GetWindowRect(hwnd, out rect))
+        return;
+      var pin = new Anchor(rect.Right, rect.Bottom);
+      var (left, top) = Resolve(pin, 1, pin, work, rect.Right - rect.Left, rect.Bottom - rect.Top);
+      if (left != rect.Left || top != rect.Top)
+        SetWindowPos(hwnd, IntPtr.Zero, left, top, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0200);
     }
 
     private void SettingsUi_SettingsChanged(object sender, EventArgs e)
@@ -378,70 +455,109 @@ namespace ViewCubeOverlay
       _settingsUi = null;
     }
 
-    private void RememberDockOffset()
+    // Use the same Win32 coordinate space for owner, overlay and work area.
+    // Only the relative offset is in DIPs. Never scale the desktop origin.
+    private bool TryGetDockRects(out RECT owner, out RECT cube)
     {
-      if (m_rengaMainHwnd == IntPtr.Zero)
-        return;
-      if (!GetWindowRect(m_rengaMainHwnd, out var rect))
-        return;
-
-      GetDpiScale(out double dpiX, out double dpiY);
-      double dockLeft = (rect.Right * dpiX) - Width - 16;
-      double dockTop = (rect.Bottom * dpiY) - Height - 16;
-      _dockOffsetX = Left - dockLeft;
-      _dockOffsetY = Top - dockTop;
+      owner = cube = default;
+      var handle = new WindowInteropHelper(this).Handle;
+      return handle != IntPtr.Zero && m_rengaMainHwnd != IntPtr.Zero &&
+        !IsIconic(m_rengaMainHwnd) &&
+        GetWindowRect(m_rengaMainHwnd, out owner) &&
+        GetWindowRect(handle, out cube) &&
+        owner.Right > owner.Left && owner.Bottom > owner.Top &&
+        cube.Right > cube.Left && cube.Bottom > cube.Top;
     }
 
-    private void PositionOverRenga(bool force)
+    private double OwnerScale()
     {
-      if (_isDragging)
-        return;
-      if (m_rengaMainHwnd == IntPtr.Zero)
-        return;
-      if (!GetWindowRect(m_rengaMainHwnd, out var rect))
-        return;
-
-      GetDpiScale(out double dpiX, out double dpiY);
-
-      const int margin = 16;
-      double left = (rect.Right * dpiX) - Width - margin;
-      double top = (rect.Bottom * dpiY) - Height - margin;
-
-      if (_userMovedWindow)
-      {
-        left += _dockOffsetX;
-        top += _dockOffsetY;
-      }
-
-      if (force || Math.Abs(Left - left) > 1.0 || Math.Abs(Top - top) > 1.0)
-      {
-        Left = left;
-        Top = top;
-      }
+      if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 14393))
+        return 1.0;
+      var dpi = GetDpiForWindow(m_rengaMainHwnd);
+      return dpi == 0 ? 1.0 : dpi / 96.0;
     }
 
-    private void GetDpiScale(out double dpiX, out double dpiY)
+    private bool RememberDockOffset(RECT before)
     {
-      dpiX = 1.0;
-      dpiY = 1.0;
-      var source = PresentationSource.FromVisual(this);
-      if (source?.CompositionTarget != null)
-      {
-        dpiX = source.CompositionTarget.TransformFromDevice.M11;
-        dpiY = source.CompositionTarget.TransformFromDevice.M22;
-      }
+      if (!TryGetDockRects(out var owner, out var cube) ||
+          (cube.Left == before.Left && cube.Top == before.Top))
+        return false;
+      (_dockOffsetX, _dockOffsetY) = Capture(new Anchor(owner.Right, owner.Bottom),
+        new Anchor(cube.Right, cube.Bottom), OwnerScale());
+      return true;
     }
+
+    private void PositionOverRenga()
+    {
+      if (_isDragging || !TryGetDockRects(out var owner, out var cube))
+        return;
+
+      // The next sync samples the actual size again after WM_DPICHANGED.
+      int width = cube.Right - cube.Left;
+      int height = cube.Bottom - cube.Top;
+      double scale = OwnerScale();
+      var origin = new Anchor(owner.Right, owner.Bottom);
+      var monitor = IntPtr.Zero;
+      Anchor? requested = _userMovedWindow ? Preferred(origin, scale, _dockOffsetX, _dockOffsetY) : null;
+      if (requested is Anchor pin)
+      {
+        var area = Probe(pin, m_settings.WindowWidth, m_settings.WindowHeight, scale);
+        var probe = new RECT { Left = area.Left, Top = area.Top, Right = area.Right, Bottom = area.Bottom };
+        monitor = MonitorFromRect(ref probe, 0); // largest intersection, null if disconnected
+      }
+      if (!TryWorkArea(monitor, out var work))
+      {
+        requested = null;
+        if (!TryWorkArea(MonitorFromRect(ref owner, 2), out work))
+          return;
+      }
+      // Fit large cubes on short displays without changing the saved scale.
+      var dpi = VisualTreeHelper.GetDpi(this);
+      double fit = FitScale(work, m_settings.WindowWidth, m_settings.WindowHeight,
+                            dpi.DpiScaleX, dpi.DpiScaleY);
+      double maxWidth = fit < 1 ? m_settings.WindowWidth * fit : double.PositiveInfinity;
+      double maxHeight = fit < 1 ? m_settings.WindowHeight * fit : double.PositiveInfinity;
+      if (MaxWidth != maxWidth) MaxWidth = maxWidth;
+      if (MaxHeight != maxHeight) MaxHeight = maxHeight;
+      var (left, top) = Resolve(origin, scale, requested, work, width, height);
+      if (left != cube.Left || top != cube.Top)
+        SetWindowPos(new WindowInteropHelper(this).Handle, IntPtr.Zero, left, top, 0, 0,
+                     0x0001 | 0x0004 | 0x0010 | 0x0200); // NOSIZE | NOZORDER | NOACTIVATE | NOOWNERZORDER
+    }
+
+    private static bool TryWorkArea(IntPtr monitor, out Area work)
+    {
+      work = default;
+      var info = new MONITORINFO { Size = Marshal.SizeOf<MONITORINFO>() };
+      if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor, ref info))
+        return false;
+      work = new Area(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom);
+      return work.Right > work.Left && work.Bottom > work.Top;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+      public int Size;
+      public RECT Monitor, Work;
+      public int Flags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromRect(ref RECT rect, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
 
     private void SyncFromRengaCamera()
     {
-      if (_isAnimating)
+      if (_animation is CameraCommand command)
       {
-        if (!TryGetCamera(out var animCam))
-        {
-          _isAnimating = false;
-          return;
-        }
-
         var elapsed = DateTime.Now - _animStart;
         double rawT = _animDuration.TotalMilliseconds <= 0
           ? 1.0
@@ -457,28 +573,16 @@ namespace ViewCubeOverlay
           _animFocus.Y - _animTargetPos.Y,
           _animFocus.Z - _animTargetPos.Z);
 
-        Renga.FloatPoint3D pos;
-        if (startDir.LengthSquared > 1e-6 && targetDir.LengthSquared > 1e-6)
-        {
-          startDir.Normalize();
-          targetDir.Normalize();
-          var interpDir = CameraMath.Slerp(startDir, targetDir, t);
-          pos = new Renga.FloatPoint3D
-          {
-            X = (float)(_animFocus.X - interpDir.X * _animDistance),
-            Y = (float)(_animFocus.Y - interpDir.Y * _animDistance),
-            Z = (float)(_animFocus.Z - interpDir.Z * _animDistance)
-          };
-        }
-        else
-        {
-          pos = CameraMath.Lerp(_animStartPos, _animTargetPos, t);
-        }
-
-        var up = CameraMath.Lerp(_animStartUp, _animTargetUp, t);
+        var frame = CameraMath.InterpolateFrame(startDir,
+          new Vector3D(_animStartUp.X, _animStartUp.Y, _animStartUp.Z), targetDir,
+          new Vector3D(_animTargetUp.X, _animTargetUp.Y, _animTargetUp.Z), t);
+        var pos = CameraMath.Offset(_animFocus, -frame.Look.X * _animDistance,
+          -frame.Look.Y * _animDistance, -frame.Look.Z * _animDistance);
+        var up = CameraMath.Vec(frame.Up.X, frame.Up.Y, frame.Up.Z);
         var focus = _animFocus;
 
-        animCam.LookAt(focus, pos, up);
+        if (!WriteCamera(command, focus, pos, up))
+          return;
 
         var dirAnim = new Vector3D(focus.X - pos.X, focus.Y - pos.Y, focus.Z - pos.Z);
         if (dirAnim.LengthSquared > 1e-6)
@@ -493,18 +597,21 @@ namespace ViewCubeOverlay
         _lastCamFocus = focus;
         _lastCamUp = up;
 
-        if (rawT >= 1.0)
-          _isAnimating = false;
+        if (rawT >= 1.0 && ReferenceEquals(command, _animation))
+          _animation = null;
 
         return;
       }
 
-      if (!TryGetCamera(out var cam))
+      long generation = _generation;
+      if (!TryGetCamera(out _, out _, out var cam))
         return;
 
       var posCurrent = cam.Position;
       var focusCurrent = cam.FocusPoint;
       var upCurrent = cam.UpVector;
+      if (generation != _generation)
+        return;
 
       if (_lastCamPosition.HasValue &&
           _lastCamFocus.HasValue &&
@@ -561,12 +668,10 @@ namespace ViewCubeOverlay
 
     private void CubeControl_ViewRotated(object sender, ViewCubeControl.ViewRotationEventArgs e)
     {
-      if (!TryGetCamera(out var cam))
+      if (!ReadCommand(out var command, out _, out var focus, out _, out double d))
         return;
 
       var dir = e.Direction;
-      var focus = cam.FocusPoint;
-      double d = Math.Max(1000.0, CameraMath.Distance(cam.Position, focus));
 
       var pos = new Renga.FloatPoint3D
       {
@@ -576,7 +681,8 @@ namespace ViewCubeOverlay
       };
 
       var up = CameraMath.Vec(0, 0, 1);
-      cam.LookAt(focus, pos, up);
+      if (!WriteCamera(command, focus, pos, up))
+        return;
 
       _lastCamPosition = pos;
       _lastCamFocus = focus;
@@ -592,15 +698,13 @@ namespace ViewCubeOverlay
 
     private void ApplyFaceView(ViewCubeControl.CubeFace face)
     {
-      if (!TryGetCamera(out var cam))
+      if (!ReadCommand(out var command, out var start, out var focus, out var startUp, out double d))
         return;
 
-      var focus = cam.FocusPoint;
-      double d = Math.Max(1000.0, CameraMath.Distance(cam.Position, focus));
       if (!CameraMath.TryGetFaceCamera(face, focus, d, out var pos, out var up))
         return;
 
-      BeginCameraAnimation(cam.Position, pos, focus, cam.UpVector, up, d);
+      BeginCameraAnimation(command, start, pos, focus, startUp, up, d);
     }
 
     private void ApplyCornerView(ViewCubeControl.CubeCorner corner)
@@ -619,11 +723,8 @@ namespace ViewCubeOverlay
 
     private void ApplyDirectionView(Vector3D dir)
     {
-      if (!TryGetCamera(out var cam))
+      if (!ReadCommand(out var command, out var start, out var focus, out var startUp, out double d))
         return;
-
-      var focus = cam.FocusPoint;
-      double d = Math.Max(1000.0, CameraMath.Distance(cam.Position, focus));
 
       var pos = new Renga.FloatPoint3D
       {
@@ -633,10 +734,11 @@ namespace ViewCubeOverlay
       };
 
       var up = CameraMath.Vec(0, 0, 1);
-      BeginCameraAnimation(cam.Position, pos, focus, cam.UpVector, up, d);
+      BeginCameraAnimation(command, start, pos, focus, startUp, up, d);
     }
 
     private void BeginCameraAnimation(
+      CameraCommand command,
       Renga.FloatPoint3D startPos,
       Renga.FloatPoint3D targetPos,
       Renga.FloatPoint3D focus,
@@ -644,6 +746,8 @@ namespace ViewCubeOverlay
       Renga.FloatVector3D targetUp,
       double distance)
     {
+      if (!IsCurrent(command))
+        return;
       _animStart = DateTime.Now;
       _animStartPos = startPos;
       _animTargetPos = targetPos;
@@ -651,16 +755,91 @@ namespace ViewCubeOverlay
       _animStartUp = startUp;
       _animTargetUp = targetUp;
       _animDistance = distance;
-      _isAnimating = true;
+      _animation = command;
       StartSync();
     }
 
-    private bool TryGetCamera(out Renga.ICamera3D camera)
+    private void CancelCommand()
+    {
+      _generation++;
+      _animation = null;
+    }
+
+    private bool ReadCommand(out CameraCommand command, out Renga.FloatPoint3D start,
+      out Renga.FloatPoint3D focus, out Renga.FloatVector3D up, out double distance)
+    {
+      CancelCommand();
+      long generation = _generation;
+      command = null;
+      start = focus = default;
+      up = default;
+      distance = 0;
+      try
+      {
+        if (!TryGetCamera(out var project, out var view, out var camera))
+          return false;
+        var projectId = project.ProjectInfo?.UniqueIdS;
+        if (string.IsNullOrWhiteSpace(projectId))
+          return false;
+        command = new CameraCommand(generation, projectId, view.Id, camera);
+        start = camera.Position;
+        focus = camera.FocusPoint;
+        up = camera.UpVector;
+        distance = CameraMath.Distance(start, focus);
+        return generation == _generation && double.IsFinite(distance) && distance >= 1e-3;
+      }
+      catch (COMException) { return false; }
+    }
+
+    private bool IsCurrent(CameraCommand command)
+    {
+      try
+      {
+        if (command.Generation != _generation ||
+            !TryGetCamera(out var project, out var view, out var camera) ||
+            view.Id != command.ViewId ||
+            !string.Equals(project.ProjectInfo?.UniqueIdS, command.ProjectId, StringComparison.OrdinalIgnoreCase))
+          return false;
+        // Renga 9.4 returns fresh COM wrappers on repeated reads. Compare
+        // their live frames, but issue LookAt only to the original camera.
+        var original = command.Camera;
+        return (ReferenceEquals(camera, original) ||
+          IsSameCameraState(camera.Position, camera.FocusPoint, camera.UpVector,
+                            original.Position, original.FocusPoint, original.UpVector)) &&
+          command.Generation == _generation;
+      }
+      catch (COMException) { return false; }
+    }
+
+    private bool WriteCamera(CameraCommand command, Renga.FloatPoint3D focus,
+      Renga.FloatPoint3D position, Renga.FloatVector3D up)
+    {
+      if (IsCurrent(command))
+      {
+        try
+        {
+          // Never forward an old frame to a newly obtained camera.
+          command.Camera.LookAt(focus, position, up);
+          return command.Generation == _generation;
+        }
+        catch (COMException) { /* View closed while applying this frame. */ }
+      }
+      if (command.Generation == _generation)
+      {
+        CancelCommand();
+        _lastCamPosition = null;
+      }
+      return false;
+    }
+
+    private bool TryGetCamera(out Renga.IProject project, out Renga.IView view, out Renga.ICamera3D camera)
     {
       camera = null;
-      if (m_app.Project == null)
+      view = null;
+      project = m_app.Project;
+      if (project == null)
         return false;
-      var view = m_app.ActiveView;
+      view = m_app.ActiveView;
       if (view == null || view.Type != Renga.ViewType.ViewType_View3D)
         return false;
       var view3D = view as Renga.IView3DParams;

@@ -14,6 +14,7 @@
         SnapsToDevicePixels="True">
   <Window.ContextMenu>
     <ContextMenu>
+      <MenuItem Header="Вернуть куб в правый нижний угол Renga" Click="ResetDockButton_Click"/>
       <MenuItem Header="Настройки…" Click="SettingsMenu_Click"/>
       <Separator/>
       <MenuItem Header="Крупнее" Click="ScaleUpMenu_Click"/>
@@ -35,28 +36,20 @@
             VerticalAlignment="Top"
             Height="24"
             Background="#90000000"
-            Opacity="0"
+            Cursor="SizeAll"
+            ToolTip="Перетащите заголовок, чтобы переместить куб"
             CornerRadius="4,4,0,0"
             MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
       <Border.Style>
         <Style TargetType="Border">
+          <Setter Property="Opacity" Value="0"/>
           <Style.Triggers>
             <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
-              <DataTrigger.EnterActions>
-                <BeginStoryboard>
-                  <Storyboard>
-                    <DoubleAnimation Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.2" />
-                  </Storyboard>
-                </BeginStoryboard>
-              </DataTrigger.EnterActions>
-              <DataTrigger.ExitActions>
-                <BeginStoryboard>
-                  <Storyboard>
-                    <DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2" />
-                  </Storyboard>
-                </BeginStoryboard>
-              </DataTrigger.ExitActions>
+              <Setter Property="Opacity" Value="1"/>
             </DataTrigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+              <Setter Property="Opacity" Value="1"/>
+            </Trigger>
           </Style.Triggers>
         </Style>
       </Border.Style>
@@ -67,15 +60,15 @@
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,2,0">
           <Button x:Name="SettingsButton" Content="⚙" Width="20" Height="20" Margin="0,0,2,0"
                   Background="Transparent" Foreground="White" BorderThickness="0"
-                  ToolTip="Настройки цвета и вида"
+                  ToolTip="Настройки цвета и вида" AutomationProperties.Name="Настройки видового куба"
                   Click="SettingsButton_Click" Cursor="Hand" />
           <Button Content="⟲" Width="20" Height="20" Margin="0,0,2,0"
                   Background="Transparent" Foreground="White" BorderThickness="0"
-                  ToolTip="Сбросить позицию окна"
+                  ToolTip="Вернуть куб в правый нижний угол Renga" AutomationProperties.Name="Вернуть куб в угол Renga"
                   Click="ResetDockButton_Click" Cursor="Hand" />
           <Button Content="✕" Width="20" Height="20"
                   Background="Transparent" Foreground="White" BorderThickness="0"
-                  Click="CloseButton_Click" Cursor="Hand" />
+                  AutomationProperties.Name="Закрыть видовой куб" ToolTip="Закрыть куб" Click="CloseButton_Click" Cursor="Hand" />
         </StackPanel>
       </Grid>
     </Border>

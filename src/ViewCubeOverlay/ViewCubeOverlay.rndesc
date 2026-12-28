@@ -1,6 +1,6 @@
 <RengaPlugin>
 	<Name>Видовой куб (окно)</Name>
-	<Version>1.5.2.0</Version>
+	<Version>1.6.0.0</Version>
 	<RequiredAPIVersion>2.48</RequiredAPIVersion>
 	<Vendor>Гаряев Иван Иванович</Vendor>
 	<Copyright>Разработчик: Гаряев Иван Иванович. Видовой куб — плавающее окно с 3D-кубом поверх интерфейса Renga.</Copyright>

@@ -60,6 +60,7 @@ namespace ViewCubeOverlay
 
         m_initialized = true;
         UpdateActionEnabled();
+        UpdateWindowForActiveView();
         return true;
       }
       catch (Exception ex)
@@ -127,6 +128,7 @@ namespace ViewCubeOverlay
 
       try
       {
+        m_window?.StopSync();
         UpdateActionEnabled();
         UpdateWindowForActiveView();
       }
@@ -201,7 +203,7 @@ namespace ViewCubeOverlay
     {
       if (m_window == null || !m_window.IsLoaded)
       {
-        m_window = new ViewCubeWindow(m_app, m_settings);
+        m_window = new ViewCubeWindow(m_app, m_settings) { ShowActivated = false };
         m_window.Closed += OnWindowClosed;
         m_window.DockChanged += OnDockChanged;
         m_window.AppearanceChanged += OnDockChanged;
@@ -215,7 +217,10 @@ namespace ViewCubeOverlay
         m_window.Show();
         m_window.StartSync();
         if (activate)
+        {
           m_window.Activate();
+          m_window.FocusCube();
+        }
       }
       else
       {

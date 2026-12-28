@@ -14,7 +14,8 @@ namespace ViewCubeOverlay
     private const double CubeHalfSize = 0.78;
     private const double CameraDistance = 8.4;
     private const double CameraFov = 28.0;
-    private const double ClickSlopPx = 6.0;
+    private const double ClickSlopDip = 6.0;
+    private const string OrbitHint = "Перетащите для вращения. F4 открывает список видов.";
     private const double CornerHalfScale = 0.10;
     private const double EdgeHalfThickness = 0.055;
     private const double EdgeHalfLength = 0.28;
@@ -40,15 +41,14 @@ namespace ViewCubeOverlay
     private bool _orbiting;
     private Point _lastPos;
     private Point _downPos;
-    private CubeFace? _hitFace;
-    private CubeCorner? _hitCorner;
-    private CubeEdge? _hitEdge;
+    private GeometryModel3D _pressedModel;
     private double _yawRad = Math.PI / 4;
     private double _pitchRad = -Math.PI / 6;
 
     private GeometryModel3D _hoveredModel;
-    private CubeFace? _activeFace;
+    private GeometryModel3D _activeModel;
     private Material _hotspotHoverMaterial;
+    private Material _hotspotActiveMaterial;
     private ViewCubeSettings _appearance = new ViewCubeSettings();
     private Vector3D _lastLook = new Vector3D(-1, 1, -1);
     private Vector3D _lastUp = new Vector3D(0, 0, 1);
@@ -118,6 +118,8 @@ namespace ViewCubeOverlay
     {
       if (Viewport == null)
         return;
+      if (hidden)
+        CancelPointer();
       Viewport.Visibility = hidden ? Visibility.Hidden : Visibility.Visible;
     }
 
@@ -125,8 +127,6 @@ namespace ViewCubeOverlay
     {
       _appearance = settings ?? new ViewCubeSettings();
       BuildScene();
-      UpdateWpfCamera(_lastLook, _lastUp);
-      SetActiveFace(CameraMath.PickDominantFace(_lastLook));
     }
 
     public event EventHandler<CubeFace> FaceClicked;
@@ -137,16 +137,11 @@ namespace ViewCubeOverlay
     public void UpdateCameraSync(Vector3D lookDirection, Vector3D upDirection)
     {
       UpdateWpfCamera(lookDirection, upDirection);
-
-      _pitchRad = Math.Asin(Math.Min(1.0, Math.Max(-1.0, lookDirection.Z)));
-      if (Math.Abs(lookDirection.Z) < 0.999)
-        _yawRad = Math.Atan2(lookDirection.Y, lookDirection.X);
-
-      SetActiveFace(CameraMath.PickDominantFace(lookDirection));
     }
 
     private void BuildScene()
     {
+      CancelPointer();
       Viewport.Children.Clear();
       _faceByModel.Clear();
       _modelByFace.Clear();
@@ -155,36 +150,23 @@ namespace ViewCubeOverlay
       _baseMaterials.Clear();
       _activeMaterials.Clear();
       _hoverMaterials.Clear();
-      _activeFace = null;
-      _hoveredModel = null;
+      _activeModel = null;
 
-      var look = _lastLook.LengthSquared > 1e-12 ? _lastLook : new Vector3D(-1, 1, -1);
-      look.Normalize();
-      var up = _lastUp.LengthSquared > 1e-12 ? _lastUp : new Vector3D(0, 0, 1);
-      up.Normalize();
-      _camera = new PerspectiveCamera
-      {
-        Position = new Point3D(-look.X * CameraDistance, -look.Y * CameraDistance, -look.Z * CameraDistance),
-        LookDirection = look,
-        UpDirection = up,
-        FieldOfView = CameraFov
-      };
+      _camera = new PerspectiveCamera();
       Viewport.Camera = _camera;
 
       var style = _appearance ?? new ViewCubeSettings();
       bool cad = style.IsChamferedShape();
       var ambient = new AmbientLight(cad ? Color.FromRgb(236, 237, 239) : Color.FromRgb(230, 230, 230));
-      _dirLight = new DirectionalLight(cad ? Color.FromRgb(198, 200, 204) : Color.FromRgb(255, 255, 255), look);
+      _dirLight = new DirectionalLight(cad ? Color.FromRgb(198, 200, 204) : Color.FromRgb(255, 255, 255), _lastLook);
       Viewport.Children.Add(new ModelVisual3D { Content = ambient });
       Viewport.Children.Add(new ModelVisual3D { Content = _dirLight });
 
       var group = new Model3DGroup();
       double s = CubeHalfSize;
 
-      _hotspotHoverMaterial = new DiffuseMaterial(new SolidColorBrush(style.HoverColor))
-      {
-        AmbientColor = Colors.White
-      };
+      _hotspotHoverMaterial = CreateHotspotMaterial(style.HoverColor);
+      _hotspotActiveMaterial = CreateHotspotMaterial(style.ActiveFaceColor);
 
       if (cad)
         BuildChamferedCube(group, s, style);
@@ -192,6 +174,7 @@ namespace ViewCubeOverlay
         BuildSharpCube(group, s, style);
 
       Viewport.Children.Add(new ModelVisual3D { Content = group });
+      UpdateWpfCamera(_lastLook, _lastUp);
     }
 
     private void BuildSharpCube(Model3DGroup group, double s, ViewCubeSettings style)
@@ -733,12 +716,14 @@ namespace ViewCubeOverlay
         Positions = new Point3DCollection { p000, p001, p010, p011, p100, p101, p110, p111 },
         TriangleIndices = new Int32Collection
         {
-          2, 6, 7, 2, 7, 3,
-          0, 1, 5, 0, 5, 4,
-          0, 2, 3, 0, 3, 1,
-          4, 5, 7, 4, 7, 6,
-          1, 3, 7, 1, 7, 5,
-          0, 4, 6, 0, 6, 2
+          // WPF culls back faces. Outward winding keeps the actual pick
+          // surface visible instead of showing the inside of the marker.
+          2, 7, 6, 2, 3, 7,
+          0, 5, 1, 0, 4, 5,
+          0, 3, 2, 0, 1, 3,
+          4, 7, 5, 4, 6, 7,
+          1, 7, 3, 1, 5, 7,
+          0, 6, 4, 0, 2, 6
         }
       };
 
@@ -854,197 +839,203 @@ namespace ViewCubeOverlay
 
     private void UpdateWpfCamera(Vector3D dir, Vector3D up)
     {
-      if (_camera == null)
+      if (_camera == null || !double.IsFinite(dir.LengthSquared) || dir.LengthSquared < 1e-12)
         return;
 
-      if (dir.LengthSquared < 1e-12)
-        return;
       dir.Normalize();
-
-      if (up.LengthSquared < 1e-12)
-        up = new Vector3D(0, 0, 1);
-      else
-        up.Normalize();
+      if (!double.IsFinite(up.LengthSquared) || Vector3D.CrossProduct(dir, up).LengthSquared < 1e-12)
+        up = Math.Abs(dir.Z) < 0.99 ? new Vector3D(0, 0, 1) : new Vector3D(0, 1, 0);
+      up.Normalize();
 
       _lastLook = dir;
       _lastUp = up;
+      _pitchRad = Math.Asin(Math.Clamp(dir.Z, -1.0, 1.0));
+      if (Math.Abs(dir.Z) < 0.999)
+        _yawRad = Math.Atan2(dir.Y, dir.X);
+
       _camera.Position = new Point3D(-dir.X * CameraDistance, -dir.Y * CameraDistance, -dir.Z * CameraDistance);
       _camera.LookDirection = dir;
       _camera.UpDirection = up;
       _camera.FieldOfView = CameraFov;
+      _dirLight.Direction = dir;
 
-      if (_dirLight != null)
-        _dirLight.Direction = dir;
-    }
-
-    private void SetActiveFace(CubeFace? face)
-    {
-      if (_activeFace == face)
-        return;
-
-      _activeFace = face;
-      RefreshMaterials();
-    }
-
-    private void RefreshMaterials()
-    {
-      foreach (var pair in _faceByModel)
+      var active = FindActiveModel(dir);
+      if (!ReferenceEquals(_activeModel, active))
       {
-        var model = pair.Key;
-        var face = pair.Value;
-
-        if (ReferenceEquals(model, _hoveredModel) && _hoverMaterials.TryGetValue(model, out var hoverMat))
-          model.Material = hoverMat;
-        else if (_activeFace.HasValue && face == _activeFace.Value && _activeMaterials.TryGetValue(model, out var activeMat))
-          model.Material = activeMat;
-        else if (_baseMaterials.TryGetValue(model, out var baseMat))
-          model.Material = baseMat;
+        var previous = _activeModel;
+        _activeModel = active;
+        ApplyMaterial(previous);
+        ApplyMaterial(active);
       }
 
-      foreach (var pair in _cornerByModel)
-        ApplyHotspotMaterial(pair.Key);
+      // При анимации меняется цель под неподвижной мышью.
+      if (!_pressed && Root.IsMouseOver && !ControlsPanel.IsMouseOver)
+        UpdateHover(Mouse.GetPosition(Viewport));
+    }
 
+    private GeometryModel3D FindActiveModel(Vector3D look)
+    {
+      // Одинаковый допуск для всех 26 видов, чтобы при свободной орбите
+      // меню не отмечало далёкую грань как выбранный вид.
+      const double threshold = 0.99863; // cos(3°)
+      var face = CameraMath.PickDominantFace(look, threshold);
+      if (face.HasValue && _modelByFace.TryGetValue(face.Value, out var model))
+        return model;
       foreach (var pair in _edgeByModel)
-        ApplyHotspotMaterial(pair.Key);
+        if (CameraMath.TryGetEdgeDirection(pair.Value, out var edge) &&
+            Vector3D.DotProduct(-look, edge) >= threshold)
+          return pair.Key;
+      foreach (var pair in _cornerByModel)
+        if (CameraMath.TryGetCornerDirection(pair.Value, out var corner) &&
+            Vector3D.DotProduct(-look, corner) >= threshold)
+          return pair.Key;
+      return null;
     }
 
-    private void ApplyHotspotMaterial(GeometryModel3D model)
+    private void ApplyMaterial(GeometryModel3D model)
     {
-      if (ReferenceEquals(model, _hoveredModel))
-        model.Material = _hotspotHoverMaterial;
-      else if (_baseMaterials.TryGetValue(model, out var baseMat))
-        model.Material = baseMat;
-    }
-
-    private void ClearHover()
-    {
-      if (_hoveredModel == null)
-      {
-        Cursor = Cursors.Arrow;
+      if (model == null)
         return;
-      }
-
-      _hoveredModel = null;
-      Cursor = Cursors.Arrow;
-      RefreshMaterials();
+      if (ReferenceEquals(model, _hoveredModel))
+        model.Material = _hoverMaterials.TryGetValue(model, out var hover) ? hover : _hotspotHoverMaterial;
+      else if (ReferenceEquals(model, _activeModel))
+        model.Material = _activeMaterials.TryGetValue(model, out var active) ? active : _hotspotActiveMaterial;
+      else
+        model.Material = _baseMaterials[model];
     }
 
-    private static bool IsFromButton(RoutedEventArgs e)
+    private void SetHover(GeometryModel3D model)
     {
-      DependencyObject src = e.OriginalSource as DependencyObject;
-      while (src != null)
-      {
-        if (src is Button)
-          return true;
-        src = VisualTreeHelper.GetParent(src) ?? LogicalTreeHelper.GetParent(src);
-      }
+      Cursor = model == null ? Cursors.Arrow : Cursors.Hand;
+      if (ReferenceEquals(_hoveredModel, model) && Root.ToolTip != null)
+        return;
 
-      return false;
+      var previous = _hoveredModel;
+      _hoveredModel = model;
+      ApplyMaterial(previous);
+      ApplyMaterial(model);
+
+      var view = ViewOf(model);
+      string shortcut = view is CubeFace face ? $" ({(int)face + 1})" : "";
+      Root.ToolTip = view == null ? OrbitHint : $"{ViewNames[view]}{shortcut}\n{OrbitHint}";
     }
+
+    private void UpdateHover(Point viewportPoint)
+    {
+      TryHitModel(viewportPoint, out var model);
+      SetHover(model);
+    }
+
+    private void ClearHover() => SetHover(null);
 
     private void Root_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-      if (IsFromButton(e))
+      if (ControlsPanel.IsMouseOver || e.LeftButton != MouseButtonState.Pressed || _pressed)
         return;
 
-      if (e.LeftButton != MouseButtonState.Pressed)
+      Focus();
+      if (!Root.CaptureMouse())
         return;
 
-      var pt = e.GetPosition(Viewport);
-      _pressed = true;
-      _orbiting = false;
-      _lastPos = e.GetPosition(Root);
-      _downPos = _lastPos;
-      _hitFace = null;
-      _hitCorner = null;
-      _hitEdge = null;
-
-      Root.CaptureMouse();
-
-      if (TryHitModel(pt, out var gm))
-      {
-        if (_faceByModel.TryGetValue(gm, out var face))
-          _hitFace = face;
-        else if (_cornerByModel.TryGetValue(gm, out var corner))
-          _hitCorner = corner;
-        else if (_edgeByModel.TryGetValue(gm, out var edge))
-          _hitEdge = edge;
-      }
-
+      BeginPointer(e.GetPosition(Viewport));
       e.Handled = true;
     }
 
+    private void BeginPointer(Point viewportPoint)
+    {
+      _pressed = true;
+      _orbiting = false;
+      _lastPos = _downPos = viewportPoint;
+      ToolTipService.SetIsEnabled(Root, false);
+      UpdateHover(viewportPoint);
+      _pressedModel = _hoveredModel;
+    }
+
+    private bool IsDrag(Point point) =>
+      Math.Max(Math.Abs(point.X - _downPos.X), Math.Abs(point.Y - _downPos.Y)) > ClickSlopDip;
+
     private void Root_MouseMove(object sender, MouseEventArgs e)
     {
-      if (_pressed && e.LeftButton == MouseButtonState.Pressed)
+      var pt = e.GetPosition(Viewport);
+      if (!_pressed)
       {
-        var pt = e.GetPosition(Root);
-        double travel = Math.Max(Math.Abs(pt.X - _downPos.X), Math.Abs(pt.Y - _downPos.Y));
-
-        if (!_orbiting && travel > ClickSlopPx)
-        {
-          _orbiting = true;
-          _hitFace = null;
-          _hitCorner = null;
-          _hitEdge = null;
+        if (ControlsPanel.IsMouseOver)
           ClearHover();
-          Cursor = Cursors.SizeAll;
-        }
-
-        if (_orbiting)
-        {
-          double dx = pt.X - _lastPos.X;
-          double dy = pt.Y - _lastPos.Y;
-          _lastPos = pt;
-          if (Math.Abs(dx) > 0.2 || Math.Abs(dy) > 0.2)
-            Orbit(dx, dy);
-        }
-
-        e.Handled = true;
+        else
+          UpdateHover(pt);
         return;
       }
 
-      if (_pressed)
-        return;
-
-      if (!TryHitModel(e.GetPosition(Viewport), out var hoverModel))
+      if (!Root.IsMouseCaptured || e.LeftButton != MouseButtonState.Pressed)
       {
-        ClearHover();
+        CancelPointer();
         return;
       }
 
-      Cursor = Cursors.Hand;
-      if (ReferenceEquals(hoverModel, _hoveredModel))
-        return;
+      if (!_orbiting && IsDrag(pt))
+      {
+        _orbiting = true;
+        _pressedModel = null;
+        ClearHover();
+        Cursor = Cursors.SizeAll;
+      }
 
-      _hoveredModel = hoverModel;
-      RefreshMaterials();
+      if (_orbiting)
+      {
+        double dx = pt.X - _lastPos.X;
+        double dy = pt.Y - _lastPos.Y;
+        _lastPos = pt;
+        if (Math.Abs(dx) > 0.2 || Math.Abs(dy) > 0.2)
+          Orbit(dx, dy);
+      }
+
+      e.Handled = true;
     }
 
     private void Root_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
       if (!_pressed)
         return;
+      if (Root.IsMouseCaptured)
+        EndPointer(e.GetPosition(Viewport));
+      else
+        CancelPointer();
+      e.Handled = true;
+    }
 
-      bool wasOrbiting = _orbiting;
+    private void EndPointer(Point viewportPoint)
+    {
+      if (!_pressed)
+        return;
+
+      // Не подтверждаем выбор, если мышь уже над другой целью или
+      // произошло перемещение без промежуточного MouseMove.
+      bool click = !_orbiting && !IsDrag(viewportPoint) && _pressedModel != null &&
+                   TryHitModel(viewportPoint, out var hit) && ReferenceEquals(hit, _pressedModel);
+      var view = click ? ViewOf(_pressedModel) : null;
+      CancelPointer();
+      if (!ControlsPanel.IsMouseOver)
+        UpdateHover(viewportPoint);
+      if (view != null)
+        RequestView(view);
+    }
+
+    private void CancelPointer()
+    {
       _pressed = false;
       _orbiting = false;
-      Root.ReleaseMouseCapture();
-      Cursor = Cursors.Arrow;
+      _pressedModel = null;
+      if (Root.IsMouseCaptured)
+        Root.ReleaseMouseCapture();
+      ToolTipService.SetIsEnabled(Root, true);
+      ClearHover();
+    }
 
-      if (!wasOrbiting)
-      {
-        if (_hitFace.HasValue)
-          FaceClicked?.Invoke(this, _hitFace.Value);
-        else if (_hitCorner.HasValue)
-          CornerClicked?.Invoke(this, _hitCorner.Value);
-        else if (_hitEdge.HasValue)
-          EdgeClicked?.Invoke(this, _hitEdge.Value);
-      }
-
-      _hitFace = null;
-      _hitCorner = null;
-      _hitEdge = null;
+    private void Root_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+      // LostMouseCapture также всплывает от кнопок панели.
+      if (_pressed && !Root.IsMouseCaptured)
+        CancelPointer();
     }
 
     private void Root_MouseLeave(object sender, MouseEventArgs e)
@@ -1097,12 +1088,12 @@ namespace ViewCubeOverlay
       origin = new Point3D();
       direction = new Vector3D();
 
-      if (_camera == null)
+      if (_camera == null || Viewport.Visibility != Visibility.Visible)
         return false;
 
       double w = Viewport.ActualWidth;
       double h = Viewport.ActualHeight;
-      if (w < 2 || h < 2)
+      if (w < 2 || h < 2 || pt.X < 0 || pt.Y < 0 || pt.X >= w || pt.Y >= h)
         return false;
 
       var look = _camera.LookDirection;
@@ -1195,7 +1186,6 @@ namespace ViewCubeOverlay
 
       ViewRotated?.Invoke(this, new ViewRotationEventArgs(dir));
       UpdateWpfCamera(dir, new Vector3D(0, 0, 1));
-      SetActiveFace(CameraMath.PickDominantFace(dir));
     }
 
     private void HomeButton_Click(object sender, RoutedEventArgs e)
@@ -1215,6 +1205,8 @@ namespace ViewCubeOverlay
 
     private void Root_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
+      if (_pressed || e.Delta == 0)
+        return;
       int steps = e.Delta > 0 ? 1 : -1;
       ScaleStepRequested?.Invoke(this, steps);
       e.Handled = true;

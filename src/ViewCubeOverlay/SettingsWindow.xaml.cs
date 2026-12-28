@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Media.Media3D;
 using System.Windows.Navigation;
 
 namespace ViewCubeOverlay
@@ -17,9 +18,35 @@ namespace ViewCubeOverlay
     {
       m_settings = settings ?? new ViewCubeSettings();
       InitializeComponent();
+      WirePreview();
       VersionText.Text = typeof(SettingsWindow).Assembly.GetName().Version?.ToString() ?? "—";
       LoadFromSettings();
       WireColorFields();
+    }
+
+    private void Layout_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+      // Keep the same preview (and its independent camera) across DPI changes.
+      bool narrow = e.NewSize.Width < 480;
+      if (narrow == (PreviewPage.Visibility == Visibility.Visible))
+        return;
+      if (narrow)
+      {
+        PreviewHost.Content = null;
+        PreviewColumn.Width = new GridLength(0);
+        PreviewPanel.Margin = new Thickness(8);
+        PreviewPage.Content = PreviewPanel;
+        PreviewPage.Visibility = Visibility.Visible;
+      }
+      else
+      {
+        if (PreviewPage.IsSelected) Pages.SelectedIndex = 0;
+        PreviewPage.Visibility = Visibility.Collapsed;
+        PreviewPage.Content = null;
+        PreviewPanel.Margin = new Thickness(0, 0, 14, 0);
+        PreviewColumn.Width = new GridLength(42, GridUnitType.Star);
+        PreviewHost.Content = PreviewPanel;
+      }
     }
 
     public void LoadFromSettings()
@@ -43,11 +70,45 @@ namespace ViewCubeOverlay
         ScaleSlider.Value = m_settings.CubeScale;
         ScaleValue.Text = m_settings.CubeScale.ToString("0.00");
         HighlightPreset(m_settings.StylePreset);
+        PreviewCube.ApplyAppearance(m_settings);
       }
       finally
       {
         _updating = false;
       }
+    }
+
+    // This control has no application reference. Its camera never reaches
+    // ViewCubeWindow or the host's ICamera3D.
+    private void WirePreview()
+    {
+      var worldUp = new Vector3D(0, 0, 1);
+      void Home()
+      {
+        CameraMath.TryGetCornerDirection(ViewCubeControl.CubeCorner.TopFrontRight, out var radial);
+        PreviewCube.UpdateCameraSync(-radial, worldUp);
+      }
+
+      PreviewCube.HomeClicked += (_, _) => Home();
+      PreviewCube.ViewRotated += (_, e) => PreviewCube.UpdateCameraSync(e.Direction, worldUp);
+      PreviewCube.FaceClicked += (_, face) =>
+      {
+        if (CameraMath.TryGetFaceCamera(face, default, 1, out var pos, out var up))
+          PreviewCube.UpdateCameraSync(new Vector3D(-pos.X, -pos.Y, -pos.Z), new Vector3D(up.X, up.Y, up.Z));
+      };
+      PreviewCube.EdgeClicked += (_, edge) =>
+      {
+        if (CameraMath.TryGetEdgeDirection(edge, out var radial))
+          PreviewCube.UpdateCameraSync(-radial, worldUp);
+      };
+      PreviewCube.CornerClicked += (_, corner) =>
+      {
+        if (CameraMath.TryGetCornerDirection(corner, out var radial))
+          PreviewCube.UpdateCameraSync(-radial, worldUp);
+      };
+      PreviewCube.ScaleStepRequested += (_, steps) =>
+        PreviewCube.Width = PreviewCube.Height = Math.Clamp(PreviewCube.Width + steps * 16, 138, 266);
+      Home();
     }
 
     private void WireColorFields()
@@ -112,7 +173,6 @@ namespace ViewCubeOverlay
         return;
       m_settings.CubeScale = ScaleSlider.Value;
       ScaleValue.Text = m_settings.CubeScale.ToString("0.00");
-      m_settings.Save();
       ScaleChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -160,7 +220,7 @@ namespace ViewCubeOverlay
 
     private void RaiseChanged()
     {
-      m_settings.Save();
+      PreviewCube.ApplyAppearance(m_settings);
       SettingsChanged?.Invoke(this, EventArgs.Empty);
     }
   }

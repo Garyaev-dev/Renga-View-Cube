@@ -17,7 +17,7 @@
     <Company>Гаряев Иван Иванович</Company>
     <Copyright>Copyright © Гаряев Иван Иванович</Copyright>
     <Description>Видовой куб — плавающее окно с 3D-кубом поверх интерфейса Renga. Разработчик: Гаряев Иван Иванович.</Description>
-    <Version>1.5.2</Version>
+    <Version>1.6.0.0</Version>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">

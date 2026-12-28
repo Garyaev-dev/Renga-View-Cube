@@ -53,7 +53,63 @@ namespace ViewCubeOverlay
     }
 
     /// <summary>
-    /// Slerp единичных направлений; при почти противоположных векторах — fallback на nlerp.
+    /// Поворачиваем всю камеру как одно целое. Независимая интерполяция up и
+    /// направления взгляда может совместить эти оси на полпути (например, верх → зад).
+    /// </summary>
+    public static (Vector3D Look, Vector3D Up) InterpolateFrame(
+      Vector3D startLook, Vector3D startUp, Vector3D targetLook, Vector3D targetUp, double t)
+    {
+      if (!IsUsable(startLook))
+        startLook = IsUsable(targetLook) ? targetLook : new Vector3D(0, 1, 0);
+      if (!IsUsable(targetLook))
+        targetLook = startLook;
+
+      var start = FrameRotation(startLook, startUp);
+      var target = FrameRotation(targetLook, targetUp);
+      t = double.IsNaN(t) ? 0 : Math.Clamp(t, 0, 1);
+      var rotation = Quaternion.Slerp(start, target, t, true);
+      rotation.Normalize();
+      var matrix = Matrix3D.Identity;
+      matrix.Rotate(rotation);
+      return (matrix.Transform(new Vector3D(0, 0, -1)), matrix.Transform(new Vector3D(0, 1, 0)));
+    }
+
+    private static bool IsUsable(Vector3D v) =>
+      double.IsFinite(v.LengthSquared) && v.LengthSquared > 1e-20;
+
+    private static Quaternion FrameRotation(Vector3D look, Vector3D up)
+    {
+      look.Normalize();
+      if (IsUsable(up))
+        up.Normalize();
+      var x = Vector3D.CrossProduct(look, up);
+      if (!IsUsable(x))
+      {
+        var fallback = Math.Abs(look.Z) < 0.9 ? new Vector3D(0, 0, 1) : new Vector3D(0, 1, 0);
+        x = Vector3D.CrossProduct(look, fallback);
+      }
+      x.Normalize();
+      var z = -look;
+      var y = Vector3D.CrossProduct(z, x);
+
+      // Базис (право, верх, назад) → кватернион. При углах около 180°
+      // вычисляем через наибольшую диагональ, чтобы не делить на почти нулевой W.
+      double trace = x.X + y.Y + z.Z;
+      Quaternion q;
+      if (trace > 0)
+        q = new Quaternion(y.Z - z.Y, z.X - x.Z, x.Y - y.X, 1 + trace);
+      else if (x.X >= y.Y && x.X >= z.Z)
+        q = new Quaternion(1 + x.X - y.Y - z.Z, x.Y + y.X, x.Z + z.X, y.Z - z.Y);
+      else if (y.Y >= z.Z)
+        q = new Quaternion(x.Y + y.X, 1 - x.X + y.Y - z.Z, y.Z + z.Y, z.X - x.Z);
+      else
+        q = new Quaternion(x.Z + z.X, y.Z + z.Y, 1 - x.X - y.Y + z.Z, x.Y - y.X);
+      q.Normalize();
+      return q;
+    }
+
+    /// <summary>
+    /// Slerp единичных направлений через промежуточную ось для почти противоположных векторов.
     /// </summary>
     public static Vector3D Slerp(Vector3D a, Vector3D b, double t)
     {
